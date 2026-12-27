@@ -338,30 +338,61 @@
       }
 
       if (MANUAL_ABLY_KEY) {
+        const cleanKey = String(MANUAL_ABLY_KEY).trim();
         const channelName = encodeURIComponent(`anka_room_${currentRoom.toLowerCase()}_v1`);
-        const authHeader = "Basic " + btoa(MANUAL_ABLY_KEY);
-        let lastAblyTime = Date.now() - 5000;
-        statusText.textContent = "Canlı oda · Ably";
+        const authHeader = "Basic " + btoa(cleanKey);
+        const seenAblyIds = new Set();
+        let ablyUnauthorized = false;
+        statusText.textContent = "Ably bağlanıyor...";
 
-        ablyPollTimer = setInterval(async () => {
+        const fetchAblyMessages = async (isInitialCheck = false) => {
+          if (ablyUnauthorized) return;
           try {
-            const url = `https://rest.ably.io/channels/${channelName}/messages?start=${lastAblyTime}&limit=30`;
+            const url = `https://rest.ably.io/channels/${channelName}/messages?limit=30`;
             const res = await fetch(url, {
               headers: { Authorization: authHeader },
               cache: "no-store"
             });
-            if (!res.ok) return;
-            const items = await res.json();
-            for (const item of items) {
-              if (item.timestamp && item.timestamp >= lastAblyTime) {
-                lastAblyTime = item.timestamp + 1;
+            if (res.status === 401 || res.status === 403) {
+              ablyUnauthorized = true;
+              if (ablyPollTimer) {
+                clearInterval(ablyPollTimer);
+                ablyPollTimer = null;
               }
-              const decoded = typeof item.data === "string" ? JSON.parse(item.data) : item.data;
+              statusText.textContent = `Ably hatası (${res.status})`;
+              addSystemMessage("Ably anahtarı reddedildi (401). Panelden Kök anahtarını yenileyip kontrol et.");
+              return;
+            }
+            if (!res.ok) {
+              if (isInitialCheck) statusText.textContent = `Ably hatası (${res.status})`;
+              return;
+            }
+
+            statusText.textContent = "Canlı oda · Ably";
+            const items = await res.json();
+            // Ably REST genelde en yeniden eskiye döner; sırayı koru
+            for (const item of items.reverse()) {
+              const itemKey = item.id || `${item.timestamp}_${item.name || ""}`;
+              if (seenAblyIds.has(itemKey)) continue;
+              seenAblyIds.add(itemKey);
+
+              let decoded = item.data;
+              if (typeof decoded === "string") {
+                try { decoded = JSON.parse(decoded); } catch { decoded = { text: decoded }; }
+              }
               if (!decoded || decoded.senderNick === currentNick) continue;
               addChatMessage(item.id || decoded.id, String(decoded.text || ""), false);
             }
-          } catch {}
-        }, 1500);
+          } catch {
+            if (isInitialCheck) {
+              statusText.textContent = "Ably · Ağ hatası";
+              addSystemMessage("Ably sunucusuna ulaşılamadı.");
+            }
+          }
+        };
+
+        await fetchAblyMessages(true);
+        ablyPollTimer = setInterval(() => fetchAblyMessages(false), 1500);
         return;
       }
 
