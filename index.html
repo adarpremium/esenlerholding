@@ -283,7 +283,7 @@
       }
     }
 
-    async function connectRoomListeners() {
+    function cleanupListeners() {
       if (unsubscribeSnapshot) {
         unsubscribeSnapshot();
         unsubscribeSnapshot = null;
@@ -304,6 +304,10 @@
         clearInterval(ablyPollTimer);
         ablyPollTimer = null;
       }
+    }
+
+    async function connectRoomListeners() {
+      cleanupListeners();
 
       messagesBox.innerHTML = "";
       seenIds.clear();
@@ -360,7 +364,7 @@
                 ablyPollTimer = null;
               }
               statusText.textContent = `Ably hatası (${res.status})`;
-              addSystemMessage("Ably anahtarı reddedildi (401). Panelden Kök anahtarını yenileyip kontrol et.");
+              addSystemMessage("Ably anahtarı reddedildi (401/403). Anahtarı ve kanal yetkilerini kontrol et.");
               return;
             }
             if (!res.ok) {
@@ -370,8 +374,9 @@
 
             statusText.textContent = "Canlı oda · Ably";
             const items = await res.json();
-            // Ably REST genelde en yeniden eskiye döner; sırayı koru
-            for (const item of items.reverse()) {
+            if (!Array.isArray(items)) return;
+
+            for (const item of [...items].reverse()) {
               const itemKey = item.id || `${item.timestamp}_${item.name || ""}`;
               if (seenAblyIds.has(itemKey)) continue;
               seenAblyIds.add(itemKey);
@@ -551,26 +556,7 @@
     });
 
     leaveBtn.addEventListener("click", () => {
-      if (unsubscribeSnapshot) {
-        unsubscribeSnapshot();
-        unsubscribeSnapshot = null;
-      }
-      if (channel) {
-        channel.close();
-        channel = null;
-      }
-      if (ntfySource) {
-        ntfySource.close();
-        ntfySource = null;
-      }
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      if (ablyPollTimer) {
-        clearInterval(ablyPollTimer);
-        ablyPollTimer = null;
-      }
+      cleanupListeners();
       currentRoom = "";
       currentNick = "";
       roomCodeInput.value = "";
