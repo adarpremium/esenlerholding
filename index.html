@@ -562,13 +562,10 @@
             statusText.textContent = "Canlı oda · Supabase";
             return;
           }
-          let detail = "";
-          try {
-            const errJson = await res.json();
-          addSystemMessage(`Supabase yazma hatası (${res.status}).`);
+
+          const detail = (await res.text().catch(() => "")).slice(0, 140);
+          addSystemMessage(`Supabase yazma hatası (${res.status}): ${detail || "Yetki/tablo kontrol et."}`);
           if (res.status === 401 || res.status === 403 || res.status === 404) {
-            const detail = (await res.text().catch(() => "")).slice(0, 120);
-            if (detail) addSystemMessage(detail);
             supabaseReady = false;
           }
         } catch {
