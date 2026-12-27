@@ -183,6 +183,52 @@
 
     function addSystemMessage(text) {
       const div = document.createElement("div");
+      div.className = "text-center text-xs text-slate-500 py-1";
+      div.textContent = text;
+      messagesBox.appendChild(div);
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+    }
+
+    function addChatMessage(id, text, isSelf) {
+      if (id && seenIds.has(id)) return;
+      if (id) seenIds.add(id);
+
+      const wrap = document.createElement("div");
+      wrap.className = `flex ${isSelf ? "justify-end" : "justify-start"}`;
+
+      const bubble = document.createElement("div");
+      bubble.className = isSelf
+        ? "max-w-[80%] px-3.5 py-2 rounded-2xl bg-blue-600 text-white text-sm break-words"
+        : "max-w-[80%] px-3.5 py-2 rounded-2xl bg-slate-800 text-slate-100 text-sm break-words";
+      bubble.textContent = text;
+
+      wrap.appendChild(bubble);
+      messagesBox.appendChild(wrap);
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+
+      if (!isSelf) {
+        playPing();
+        if (notifEnabled && document.hidden && "Notification" in window && Notification.permission === "granted") {
+          try { new Notification("Anonim Oda", { body: text }); } catch {}
+        }
+      }
+    }
+
+    notifBtn.addEventListener("click", async () => {
+      if (!("Notification" in window)) {
+        addSystemMessage("Bu cihaz tarayıcı bildirimini desteklemiyor.");
+        return;
+      }
+      if (Notification.permission === "granted") {
+        notifEnabled = !notifEnabled;
+        notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      notifEnabled = perm === "granted";
+      notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+    });
+
     // Bulut bağlantısı (Firestore varsa onu, yoksa Ably'yi, o da olmazsa ntfy.sh + BroadcastChannel kullanır)
     let db = null;
     let appId = "default-app-id";
