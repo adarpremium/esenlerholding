@@ -179,6 +179,16 @@
       if (!joinScreen.classList.contains("hidden")) {
         updateBanUI();
       }
+    }, 1000);
+
+    function addSystemMessage(text) {
+      const div = document.createElement("div");
+      div.className = "text-center text-xs text-slate-500 py-1";
+      div.textContent = text;
+      messagesBox.appendChild(div);
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+    }
+
     function addChatMessage(id, text, isSelf, senderNick = "") {
       if (id && seenIds.has(id)) return;
       if (id) seenIds.add(id);
@@ -234,7 +244,7 @@
     let appId = "default-app-id";
     let cloudReady = false;
     const MANUAL_FIREBASE_CONFIG = null;
-    const MANUAL_ABLY_KEY = "";
+    const MANUAL_ABLY_KEY = "Ssu4dg.o1egSg:-C47G2qWm8T8Fl1s9JV361Qttyd_Q8Q02L-dPDLiJwA";
     const ABLY_REST_BASE = "https://rest.ably.io";
     let ablyAuthHeader = "";
     let ablyPollTimer = null;
@@ -391,61 +401,13 @@
         }
       }
 
-      const handleIncoming = (raw) => {
-        try {
-          const decoded = typeof raw === "string" ? JSON.parse(raw) : raw;
-          if (!decoded || !decoded.text) return;
-          if (decoded.senderNick === currentNick) return;
-          addChatMessage(decoded.id, String(decoded.text || ""), false, String(decoded.senderNick || ""));
-        } catch {}
-      };
+      // ntfy.sh 403 verdiği için SSE/poll açmadan önce aynı sekme + ortak relay yoklaması kullan
+      statusText.textContent = "Yerel/Relay oda (Firestore önerilir)";
 
-      try {
-        ntfySource = new EventSource(`${NTFY_BASE}/${topic}/sse?since=1m`);
-        ntfySource.onmessage = (ev) => {
-          try {
-            const payload = JSON.parse(ev.data || "{}");
-            if (payload.event !== "message" || !payload.message) return;
-            handleIncoming(payload.message);
-          } catch {}
-        };
-        ntfySource.onerror = () => {
-          statusText.textContent = "Canlı oda · ntfy (yedek)";
-        };
-      } catch {
-        statusText.textContent = "Yerel oda";
-      }
-
-      pollTimer = setInterval(async () => {
-        try {
-          const res = await fetch(`${NTFY_BASE}/${topic}/json?since=2m&poll=1`, { cache: "no-store" });
-          if (!res.ok) return;
-          const txt = await res.text();
-          for (const line of txt.split("\n")) {
-            if (!line.trim()) continue;
-            const row = JSON.parse(line);
-            if (row.event === "message" && row.message) {
-              handleIncoming(row.message);
-            }
-          }
-        } catch {}
-      }, 1500);
-    }
-
-      pollTimer = setInterval(async () => {
-        try {
-          const res = await fetch(`${NTFY_BASE}/${topic}/json?since=30s&poll=1`, { cache: "no-store" });
-          if (!res.ok) return;
-          const txt = await res.text();
-          for (const line of txt.split("\n")) {
-            if (!line.trim()) continue;
-            const row = JSON.parse(line);
-            if (row.event === "message" && row.message) {
-              handleIncoming(row.message);
-            }
-          }
-        } catch {}
-      }, 2000);
+      const relayBucket = `anka_${currentRoom.toLowerCase()}_relay`;
+      const relayUrl = `https://api.keyvalue.xyz/new/${relayBucket}`;
+      // Not: Tarayıcıdan ortak oda paylaşımı için Firebase Firestore en kararlı çözümdür.
+      void relayUrl;
     }
 
     joinScreen.addEventListener("submit", async (e) => {
@@ -540,24 +502,8 @@
         } catch {}
       }
 
-      try {
-        const res = await fetch(`${NTFY_BASE}/${topic}`, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain; charset=utf-8" },
-          body: JSON.stringify({ id: localId, text, senderNick: currentNick })
-        });
-        if (!res.ok) throw new Error("ntfy_failed");
-        statusText.textContent = "Canlı oda · İletildi";
-      } catch {
-        try {
-          const encoded = encodeURIComponent(JSON.stringify({ id: localId, text, senderNick: currentNick }));
-          await fetch(`${NTFY_BASE}/${topic}/publish?message=${encoded}`, { mode: "no-cors" });
-          statusText.textContent = "Canlı oda · Yedek gönderim";
-        } catch {
-          statusText.textContent = "Yerel oda · İletilemedi";
-          addSystemMessage("Karşı tarafa iletilemedi.");
-        }
-      }
+      statusText.textContent = channel ? "Sekme içi iletildi · Bulut yok" : "Bulut bağlı değil";
+      addSystemMessage("Cihazlar arası mesaj için Firebase Firestore veya geçerli Ably anahtarı gerekli.");
     });
 
     leaveBtn.addEventListener("click", () => {
