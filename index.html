@@ -1,19 +1,258 @@
-<!-- ... existing code ... -->
-    // Bulut bağlantısı (Firestore varsa onu, yoksa Supabase'i, o da olmazsa Ably'yi ve BroadcastChannel'ı kullanır)
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#050608" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ccircle cx='16' cy='16' r='6' fill='white'/%3E%3C/svg%3E" />
+  <title>Anonim Oda</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { color-scheme: dark; }
+    html, body {
+      background-color: #050608 !important;
+      color: #f1f5f9 !important;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+    }
+    input, textarea, select, button { color-scheme: dark; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #090b0f; }
+    ::-webkit-scrollbar-thumb { background: #262e3d; border-radius: 999px; }
+  </style>
+</head>
+<body class="bg-[#050608] text-slate-100 min-h-screen flex items-center justify-center p-4 selection:bg-blue-600/40 selection:text-white">
+  <div class="w-full max-w-md bg-[#0b0e14] border border-slate-800/90 rounded-2xl shadow-2xl overflow-hidden">
+    <!-- Üst Başlık -->
+    <div class="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between bg-[#0e121a]">
+      <div>
+        <h1 class="text-base font-semibold tracking-tight text-white">Anonim Oda</h1>
+        <p id="statusText" class="text-xs text-slate-400">Giriş bekleniyor</p>
+      </div>
+      <div id="chatHeaderControls" class="hidden flex items-center gap-2">
+        <button id="notifBtn" type="button" title="Bildirimleri aç/kapat"
+          class="px-2.5 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+          Zil: Kapalı
+        </button>
+        <button id="leaveBtn" type="button"
+          class="px-2.5 py-1.5 text-xs rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-200 border border-red-800/60 transition">
+          Çık
+        </button>
+      </div>
+    </div>
+
+    <!-- Giriş Ekranı -->
+    <form id="joinScreen" class="p-5 space-y-4">
+      <div>
+        <label for="roomCodeInput" class="block text-xs font-medium text-slate-300 mb-1.5">Oda Kodu</label>
+        <input id="roomCodeInput" type="text" autocomplete="off" required
+          class="w-full px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500" />
+      </div>
+
+      <div>
+        <label for="nickInput" class="block text-xs font-medium text-slate-300 mb-1.5">
+          Takma Kullanıcı Adı <span class="text-red-400">*</span>
+        </label>
+        <input id="nickInput" type="text" autocomplete="off" required
+          class="w-full px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500" />
+      </div>
+
+      <p id="errorBox" class="hidden text-xs font-medium text-red-400 bg-red-950/40 border border-red-900/60 rounded-xl px-3 py-2"></p>
+
+      <button id="joinBtn" type="submit"
+        class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-medium text-white transition">
+        Odaya Gir
+      </button>
+    </form>
+
+    <!-- Sohbet Ekranı -->
+    <div id="chatScreen" class="hidden flex flex-col h-[72vh] max-h-[600px]">
+      <div id="messagesBox" class="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#07090d]"></div>
+
+      <form id="sendForm" class="p-3 border-t border-slate-800/80 bg-[#0b0e14] flex items-center gap-2">
+        <input id="msgInput" type="text" autocomplete="off" placeholder="Mesaj yaz..."
+          class="flex-1 px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500" />
+        <button type="submit"
+          class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-medium text-white transition">
+          Gönder
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, addDoc, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const REQUIRED_CODE = "ANKA72";
+    const ALLOWED_NICKS = new Set(["ANKA1", "ANKA2", "ANKA3", "ANKA4"]);
+    const MAX_ATTEMPTS = 3;
+    const BAN_MS = 24 * 60 * 60 * 1000;
+
+    const BAN_KEY = "anka_room_ban_until";
+    const ATTEMPT_KEY = "anka_room_attempts";
+
+    const joinScreen = document.getElementById("joinScreen");
+    const chatScreen = document.getElementById("chatScreen");
+    const chatHeaderControls = document.getElementById("chatHeaderControls");
+    const roomCodeInput = document.getElementById("roomCodeInput");
+    const nickInput = document.getElementById("nickInput");
+    const errorBox = document.getElementById("errorBox");
+    const joinBtn = document.getElementById("joinBtn");
+    const statusText = document.getElementById("statusText");
+    const messagesBox = document.getElementById("messagesBox");
+    const sendForm = document.getElementById("sendForm");
+    const msgInput = document.getElementById("msgInput");
+    const notifBtn = document.getElementById("notifBtn");
+    const leaveBtn = document.getElementById("leaveBtn");
+
+    let currentRoom = "";
+    let currentNick = "";
+    let unsubscribeSnapshot = null;
+    let channel = null;
+    let notifEnabled = false;
+    const seenIds = new Set();
+    let audioCtx = null;
+
+    // Bulut ayarları: Firestore -> Supabase -> Ably -> BroadcastChannel
     let db = null;
     let appId = "default-app-id";
     let cloudReady = false;
+
     const MANUAL_FIREBASE_CONFIG = null;
     const MANUAL_SUPABASE_URL = "https://qxkxjmftslbgwllcbjfq.supabase.co";
     const MANUAL_SUPABASE_ANON_KEY = "sb_publishable_JuILV0O3NAXcxQdqgOjzzA_4CrP4INA";
     const MANUAL_ABLY_KEY = "Ssu4dg.tzmBHA:Vvbs6pq2E5F-zPNIfYw9P6a0gjdUyVt0Vc5qRoMWyMc";
     const ABLY_REST_BASE = "https://rest.ably.io";
+
+    let supabaseReady = false;
+    let supabasePollTimer = null;
+    let supabaseLastId = 0;
+
     let ablyAuthHeader = "";
     let ablyPollTimer = null;
     let ablyLastTs = 0;
-    let supabasePollTimer = null;
-    let supabaseLastId = 0;
-    let supabaseReady = false;
+
+    function playPing() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 740;
+        gain.gain.value = 0.04;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.12);
+      } catch {}
+    }
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.classList.remove("hidden");
+    }
+
+    function clearError() {
+      errorBox.textContent = "";
+      errorBox.classList.add("hidden");
+    }
+
+    function getBanRemainingMs() {
+      const until = Number(localStorage.getItem(BAN_KEY) || 0);
+      if (!until) return 0;
+      const rem = until - Date.now();
+      if (rem <= 0) {
+        localStorage.removeItem(BAN_KEY);
+        localStorage.removeItem(ATTEMPT_KEY);
+        return 0;
+      }
+      return rem;
+    }
+
+    function formatRemaining(ms) {
+      const totalSec = Math.ceil(ms / 1000);
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function updateBanUI() {
+      const rem = getBanRemainingMs();
+      if (rem > 0) {
+        joinBtn.disabled = true;
+        showError(`24 saatlik giriş engeli aktif. Kalan süre: ${formatRemaining(rem)}`);
+        return true;
+      }
+      joinBtn.disabled = false;
+      return false;
+    }
+
+    setInterval(() => {
+      if (!joinScreen.classList.contains("hidden")) {
+        updateBanUI();
+      }
+    }, 1000);
+
+    function addSystemMessage(text) {
+      const div = document.createElement("div");
+      div.className = "text-center text-xs text-slate-500 py-1";
+      div.textContent = text;
+      messagesBox.appendChild(div);
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+    }
+
+    function addChatMessage(id, text, isSelf, senderNick = "") {
+      if (id && seenIds.has(id)) return;
+      if (id) seenIds.add(id);
+
+      const wrap = document.createElement("div");
+      wrap.className = `flex ${isSelf ? "justify-end" : "justify-start"}`;
+
+      const bubble = document.createElement("div");
+      bubble.className = isSelf
+        ? "max-w-[80%] px-3.5 py-2 rounded-2xl bg-blue-600 text-white text-sm break-words"
+        : "max-w-[80%] px-3.5 py-2 rounded-2xl bg-slate-800 text-slate-100 text-sm break-words";
+
+      if (!isSelf && senderNick) {
+        const tag = document.createElement("div");
+        tag.className = "text-[10px] font-semibold text-blue-300 mb-0.5";
+        tag.textContent = senderNick;
+        bubble.appendChild(tag);
+      }
+
+      const body = document.createElement("div");
+      body.textContent = text;
+      bubble.appendChild(body);
+
+      wrap.appendChild(bubble);
+      messagesBox.appendChild(wrap);
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+
+      if (!isSelf) {
+        playPing();
+        if (notifEnabled && document.hidden && "Notification" in window && Notification.permission === "granted") {
+          try { new Notification(senderNick || "Anonim Oda", { body: text }); } catch {}
+        }
+      }
+    }
+
+    notifBtn.addEventListener("click", async () => {
+      if (!("Notification" in window)) {
+        addSystemMessage("Bu cihaz tarayıcı bildirimini desteklemiyor.");
+        return;
+      }
+      if (Notification.permission === "granted") {
+        notifEnabled = !notifEnabled;
+        notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      notifEnabled = perm === "granted";
+      notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+    });
 
     function buildAblyAuthHeader(key) {
       try {
@@ -25,9 +264,10 @@
     }
 
     function getSupabaseHeaders(preferReturn = false) {
+      const key = (MANUAL_SUPABASE_ANON_KEY || "").trim();
       const headers = {
-        apikey: MANUAL_SUPABASE_ANON_KEY.trim(),
-        Authorization: `Bearer ${MANUAL_SUPABASE_ANON_KEY.trim()}`
+        apikey: key,
+        Authorization: `Bearer ${key}`
       };
       if (preferReturn) {
         headers["Content-Type"] = "application/json";
@@ -38,7 +278,8 @@
 
     async function initCloud() {
       ablyAuthHeader = buildAblyAuthHeader(MANUAL_ABLY_KEY);
-      supabaseReady = Boolean(MANUAL_SUPABASE_URL && MANUAL_SUPABASE_ANON_KEY);
+      supabaseReady = Boolean((MANUAL_SUPABASE_URL || "").trim() && (MANUAL_SUPABASE_ANON_KEY || "").trim());
+
       try {
         let cfg = MANUAL_FIREBASE_CONFIG;
         if (!cfg && typeof __firebase_config !== "undefined" && __firebase_config) {
@@ -80,20 +321,12 @@
         clearInterval(ablyPollTimer);
         ablyPollTimer = null;
       }
-      if (ntfySource) {
-        ntfySource.close();
-        ntfySource = null;
-      }
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
     }
 
     async function pollSupabaseMessages(roomCode) {
       if (!supabaseReady) return false;
       try {
-        const base = MANUAL_SUPABASE_URL.replace(/\/+$/, "");
+        const base = MANUAL_SUPABASE_URL.trim().replace(/\/+$/, "");
         const params = new URLSearchParams({
           room: `eq.${roomCode}`,
           order: "id.asc",
@@ -102,13 +335,13 @@
         if (supabaseLastId > 0) {
           params.set("id", `gt.${supabaseLastId}`);
         }
-        const url = `${base}/rest/v1/messages?${params.toString()}`;
-        const res = await fetch(url, {
+        const res = await fetch(`${base}/rest/v1/messages?${params.toString()}`, {
           headers: getSupabaseHeaders(false),
           cache: "no-store"
         });
-        if (res.status === 401 || res.status === 403) {
-          statusText.textContent = `Sekme içi · Supabase ${res.status}`;
+
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          addSystemMessage(`Supabase okuma hatası (${res.status}). Tablo/RLS kontrol et.`);
           supabaseReady = false;
           return false;
         }
@@ -132,7 +365,47 @@
     }
 
     async function pollAblyMessages(channelName) {
-// ... existing code ...
+      if (!ablyAuthHeader) return false;
+      try {
+        const url = `${ABLY_REST_BASE}/channels/${encodeURIComponent(channelName)}/messages?limit=30`;
+        const res = await fetch(url, {
+          headers: { Authorization: ablyAuthHeader },
+          cache: "no-store"
+        });
+        if (res.status === 401 || res.status === 403) {
+          ablyAuthHeader = "";
+          return false;
+        }
+        if (!res.ok) return false;
+
+        const list = await res.json();
+        if (!Array.isArray(list)) return true;
+
+        const ordered = [...list].reverse();
+        for (const item of ordered) {
+          const ts = Number(item.timestamp || 0);
+          if (ts && ts <= ablyLastTs) continue;
+          if (ts > ablyLastTs) ablyLastTs = ts;
+
+          const msgId = item.id || `${ts}_${item.name || ""}`;
+          if (seenIds.has(msgId)) continue;
+
+          let parsed = null;
+          try {
+            parsed = typeof item.data === "string" ? JSON.parse(item.data) : item.data;
+          } catch {
+            parsed = { text: String(item.data || ""), senderNick: "" };
+          }
+          if (!parsed || parsed.senderNick === currentNick) continue;
+          addChatMessage(msgId, String(parsed.text || ""), false, String(parsed.senderNick || ""));
+        }
+        statusText.textContent = "Canlı oda · Ably";
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
     async function connectRoomListeners() {
       cleanupListeners();
 
@@ -140,7 +413,7 @@
       seenIds.clear();
       supabaseLastId = 0;
       ablyLastTs = Date.now() - 60000;
-      statusText.textContent = "Canlı oda";
+      statusText.textContent = "Bağlanıyor...";
       addSystemMessage("Odaya bağlandın.");
 
       if ("BroadcastChannel" in window) {
@@ -186,10 +459,8 @@
       }
 
       const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
-      let ablyOk = false;
-
       if (ablyAuthHeader) {
-        ablyOk = await pollAblyMessages(topic);
+        const ablyOk = await pollAblyMessages(topic);
         if (ablyOk) {
           ablyPollTimer = setInterval(() => {
             pollAblyMessages(topic);
@@ -198,15 +469,56 @@
         }
       }
 
-      // ntfy.sh 403 verdiği için SSE/poll açmadan önce aynı sekme + ortak relay yoklaması kullan
-      statusText.textContent = "Yerel/Relay oda (Firestore/Supabase önerilir)";
-
-      const relayBucket = `anka_${currentRoom.toLowerCase()}_relay`;
-      const relayUrl = `https://api.keyvalue.xyz/new/${relayBucket}`;
-      // Not: Tarayıcıdan ortak oda paylaşımı için Firebase Firestore veya Supabase en kararlı çözümdür.
-      void relayUrl;
+      statusText.textContent = "Sekme içi mod";
     }
-<!-- ... existing code ... -->
+
+    joinScreen.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (updateBanUI()) return;
+
+      const code = roomCodeInput.value.trim().toUpperCase();
+      const nick = nickInput.value.trim().toUpperCase();
+
+      if (code !== REQUIRED_CODE) {
+        const attempts = Number(localStorage.getItem(ATTEMPT_KEY) || 0) + 1;
+        localStorage.setItem(ATTEMPT_KEY, String(attempts));
+        if (attempts >= MAX_ATTEMPTS) {
+          localStorage.setItem(BAN_KEY, String(Date.now() + BAN_MS));
+          localStorage.removeItem(ATTEMPT_KEY);
+          updateBanUI();
+          return;
+        }
+        showError(`Hatalı oda kodu. Kalan hak: ${MAX_ATTEMPTS - attempts}`);
+        return;
+      }
+
+      if (!ALLOWED_NICKS.has(nick)) {
+        showError("Geçersiz takma kullanıcı adı (ANKA1 - ANKA4).");
+        return;
+      }
+
+      localStorage.removeItem(ATTEMPT_KEY);
+      clearError();
+      currentRoom = code;
+      currentNick = nick;
+
+      joinScreen.classList.add("hidden");
+      chatScreen.classList.remove("hidden");
+      chatHeaderControls.classList.remove("hidden");
+
+      await initCloud();
+      await connectRoomListeners();
+      msgInput.focus();
+    });
+
+    sendForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = msgInput.value.trim();
+      if (!text) return;
+      msgInput.value = "";
+
+      const localId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
       if (cloudReady && db) {
         try {
           const colRef = collection(db, "artifacts", appId, "public", "data", `room_${currentRoom}_messages`);
@@ -223,7 +535,7 @@
 
       if (supabaseReady) {
         try {
-          const base = MANUAL_SUPABASE_URL.replace(/\/+$/, "");
+          const base = MANUAL_SUPABASE_URL.trim().replace(/\/+$/, "");
           const res = await fetch(`${base}/rest/v1/messages`, {
             method: "POST",
             headers: getSupabaseHeaders(true),
@@ -246,15 +558,62 @@
             statusText.textContent = "Canlı oda · Supabase";
             return;
           }
-          if (res.status === 401 || res.status === 403) {
-            statusText.textContent = `Sekme içi · Supabase ${res.status}`;
+          addSystemMessage(`Supabase yazma hatası (${res.status}).`);
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
             supabaseReady = false;
           }
-        } catch {}
+        } catch {
+          addSystemMessage("Supabase bağlantı hatası.");
+        }
       }
 
       addChatMessage(localId, text, true, currentNick);
       if (channel) {
         channel.postMessage({ id: localId, text, senderNick: currentNick });
       }
-<!-- ... existing code ... -->
+
+      const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
+      if (ablyAuthHeader) {
+        try {
+          const res = await fetch(`${ABLY_REST_BASE}/channels/${encodeURIComponent(topic)}/messages`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: ablyAuthHeader
+            },
+            body: JSON.stringify({
+              name: "msg",
+              data: JSON.stringify({ id: localId, text, senderNick: currentNick })
+            })
+          });
+          if (res.ok) {
+            statusText.textContent = "Canlı oda · Ably iletildi";
+            return;
+          }
+          if (res.status === 401 || res.status === 403) {
+            ablyAuthHeader = "";
+          }
+        } catch {}
+      }
+
+      statusText.textContent = channel ? "Sekme içi iletildi" : "Bağlantı yok";
+    });
+
+    leaveBtn.addEventListener("click", () => {
+      cleanupListeners();
+      currentRoom = "";
+      currentNick = "";
+      roomCodeInput.value = "";
+      nickInput.value = "";
+      chatScreen.classList.add("hidden");
+      chatHeaderControls.classList.add("hidden");
+      joinScreen.classList.remove("hidden");
+      statusText.textContent = "Giriş bekleniyor";
+      clearError();
+      updateBanUI();
+    });
+
+    updateBanUI();
+  </script>
+</body>
+</html>
