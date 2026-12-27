@@ -244,7 +244,7 @@
     let appId = "default-app-id";
     let cloudReady = false;
     const MANUAL_FIREBASE_CONFIG = null;
-    const MANUAL_ABLY_KEY = "Ssu4dg.o1egSg:-C47G2qWm8T8Fl1s9JV361Qttyd_Q8Q02L-dPDLiJwA";
+    const MANUAL_ABLY_KEY = "Ssu4dg.tzmBHA:Vvbs6pq2E5F-zPNIfYw9P6a0gjdUyVt0Vc5qRoMWyMc";
     const ABLY_REST_BASE = "https://rest.ably.io";
     let ablyAuthHeader = "";
     let ablyPollTimer = null;
@@ -317,7 +317,7 @@
           cache: "no-store"
         });
         if (res.status === 401 || res.status === 403) {
-          statusText.textContent = `Ably hatası (${res.status})`;
+          statusText.textContent = `Sekme içi · Ably ${res.status}`;
           ablyAuthHeader = "";
           return false;
         }
@@ -366,7 +366,7 @@
         channel.onmessage = (ev) => {
           const msg = ev.data || {};
           if (msg.senderNick !== currentNick) {
-            addChatMessage(msg.id, String(msg.text || ""), false);
+            addChatMessage(msg.id, String(msg.text || ""), false, String(msg.senderNick || ""));
           }
         };
       }
@@ -378,7 +378,12 @@
             snap.docChanges().forEach((change) => {
               if (change.type !== "added") return;
               const data = change.doc.data() || {};
-              addChatMessage(change.doc.id, String(data.text || ""), data.senderNick === currentNick);
+              addChatMessage(
+                change.doc.id,
+                String(data.text || ""),
+                data.senderNick === currentNick,
+                String(data.senderNick || "")
+              );
             });
           });
           statusText.textContent = "Canlı oda · Firestore";
@@ -496,14 +501,13 @@
             return;
           }
           if (res.status === 401 || res.status === 403) {
-            statusText.textContent = `Ably hatası (${res.status})`;
+            statusText.textContent = `Sekme içi · Ably ${res.status}`;
             ablyAuthHeader = "";
           }
         } catch {}
       }
 
       statusText.textContent = channel ? "Sekme içi iletildi · Bulut yok" : "Bulut bağlı değil";
-      addSystemMessage("Cihazlar arası mesaj için Firebase Firestore veya geçerli Ably anahtarı gerekli.");
     });
 
     leaveBtn.addEventListener("click", () => {
