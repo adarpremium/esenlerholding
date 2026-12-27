@@ -70,7 +70,11 @@
       <div id="messagesBox" class="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#07090d]"></div>
 
       <form id="sendForm" class="p-3 border-t border-slate-800/80 bg-[#0b0e14] flex items-center gap-2">
-        <input id="msgInput" type="text" autocomplete="off" placeholder="Mesaj yaz..."
+        <button id="gifBtn" type="button" title="GIF ekle"
+          class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 transition">
+          GIF
+        </button>
+        <input id="msgInput" type="text" autocomplete="off" placeholder="Mesaj yaz veya GIF URL yapıştır..."
           class="flex-1 px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500" />
         <button type="submit"
           class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-medium text-white transition">
@@ -89,6 +93,8 @@
     const ALLOWED_NICKS = new Set(["ANKA1", "ANKA2", "ANKA3", "ANKA4"]);
     const MAX_ATTEMPTS = 3;
     const BAN_MS = 24 * 60 * 60 * 1000;
+    const MESSAGE_TTL_MS = 12 * 60 * 60 * 1000;
+    const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
     const BAN_KEY = "anka_room_ban_until";
     const ATTEMPT_KEY = "anka_room_attempts";
@@ -104,6 +110,7 @@
     const messagesBox = document.getElementById("messagesBox");
     const sendForm = document.getElementById("sendForm");
     const msgInput = document.getElementById("msgInput");
+    const gifBtn = document.getElementById("gifBtn");
     const notifBtn = document.getElementById("notifBtn");
     const leaveBtn = document.getElementById("leaveBtn");
 
@@ -128,7 +135,9 @@
 
     let supabaseReady = false;
     let supabasePollTimer = null;
+    let supabaseCleanupTimer = null;
     let supabaseLastId = 0;
+    let supabaseLastTs = "";
 
     let ablyAuthHeader = "";
     let ablyPollTimer = null;
@@ -224,7 +233,21 @@
       }
 
       const body = document.createElement("div");
-      body.textContent = text;
+      const trimmed = String(text || "").trim();
+      const isGifUrl = /^https?:\/\/.+\.(gif|webp)(\?.*)?$/i.test(trimmed);
+      if (isGifUrl) {
+        const img = document.createElement("img");
+        img.src = trimmed;
+        img.alt = "GIF";
+        img.loading = "lazy";
+        img.className = "rounded-xl max-h-48 w-auto object-cover border border-slate-700/60";
+        img.onerror = () => {
+          img.replaceWith(document.createTextNode(trimmed));
+        };
+        body.appendChild(img);
+      } else {
+        body.textContent = text;
+      }
       bubble.appendChild(body);
 
       wrap.appendChild(bubble);
@@ -252,6 +275,18 @@
       const perm = await Notification.requestPermission();
       notifEnabled = perm === "granted";
       notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+    });
+
+    gifBtn.addEventListener("click", () => {
+      const sampleGifs = [
+        "https://media.giphy.com/media/ICOgUNjpvO0PC/giphy.gif",
+        "https://media.giphy.com/media/3o7abB06u9bNzA8lu8/giphy.gif",
+        "https://media.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.gif"
+      ];
+      const current = msgInput.value.trim();
+      const idx = sampleGifs.indexOf(current);
+      msgInput.value = sampleGifs[(idx + 1) % sampleGifs.length];
+      msgInput.focus();
     });
 
     function buildAblyAuthHeader(key) {
@@ -320,23 +355,61 @@
         clearInterval(supabasePollTimer);
         supabasePollTimer = null;
       }
+      if (supabaseCleanupTimer) {
+        clearInterval(supabaseCleanupTimer);
+        supabaseCleanupTimer = null;
+      }
       if (ablyPollTimer) {
         clearInterval(ablyPollTimer);
         ablyPollTimer = null;
       }
     }
 
+    function getExpiryCutoffIso() {
+      return new Date(Date.now() - MESSAGE_TTL_MS).toISOString();
+    }
+
+    async function purgeExpiredSupabaseMessages(roomCode) {
+      if (!supabaseReady) return;
+      try {
+        const base = MANUAL_SUPABASE_URL.trim().replace(/\/+$/, "");
+        const cutoff = encodeURIComponent(getExpiryCutoffIso());
+        await fetch(
+          `${base}/rest/v1/messages?room=eq.${encodeURIComponent(roomCode)}&created_at=lt.${cutoff}`,
+          {
+            method: "DELETE",
+            headers: getSupabaseHeaders(false),
+            cache: "no-store"
+          }
+        );
+      } catch {}
+    }
+
+    function pruneExpiredDomMessages() {
+      const cutoff = Date.now() - MESSAGE_TTL_MS;
+      const nodes = messagesBox.querySelectorAll("[data-created-at]");
+      nodes.forEach((el) => {
+        const ts = Number(el.getAttribute("data-created-at") || 0);
+        if (ts > 0 && ts < cutoff) {
+          el.remove();
+        }
+      });
+    }
+
     async function pollSupabaseMessages(roomCode) {
       if (!supabaseReady) return false;
       try {
         const base = MANUAL_SUPABASE_URL.trim().replace(/\/+$/, "");
+        const cutoffIso = getExpiryCutoffIso();
         const params = new URLSearchParams({
           room: `eq.${roomCode}`,
-          order: "id.asc",
+          order: "created_at.asc",
           limit: "50"
         });
-        if (supabaseLastId > 0) {
-          params.set("id", `gt.${supabaseLastId}`);
+        if (supabaseLastTs) {
+          params.set("created_at", `gt.${supabaseLastTs}`);
+        } else {
+          params.set("created_at", `gte.${cutoffIso}`);
         }
         const res = await fetch(`${base}/rest/v1/messages?${params.toString()}`, {
           headers: getSupabaseHeaders(false),
@@ -354,14 +427,22 @@
         const rows = await res.json();
         if (!Array.isArray(rows)) return true;
 
+        const cutoffMs = Date.now() - MESSAGE_TTL_MS;
         for (const row of rows) {
+          if (row.created_at) {
+            supabaseLastTs = String(row.created_at);
+          }
+          const createdMs = row.created_at ? Date.parse(String(row.created_at)) : Date.now();
+          if (Number.isFinite(createdMs) && createdMs < cutoffMs) continue;
+
           const rowId = Number(row.id || 0);
           if (rowId > supabaseLastId) supabaseLastId = rowId;
-          const msgId = `sb_${row.id ?? `${Date.now()}_${Math.random()}`}`;
+          const msgId = `sb_${row.id ?? `${row.created_at || ""}_${row.sender_nick || ""}_${row.text || ""}`}`;
           const isSelf = row.sender_nick === currentNick;
-          addChatMessage(msgId, String(row.text || ""), isSelf, String(row.sender_nick || ""));
+          addChatMessage(msgId, String(row.text || ""), isSelf, String(row.sender_nick || ""), createdMs);
         }
-        statusText.textContent = "Canlı oda · Supabase";
+        pruneExpiredDomMessages();
+        statusText.textContent = "Canlı oda · Supabase (12s TTL)";
         return true;
       } catch {
         return false;
@@ -416,6 +497,7 @@
       messagesBox.innerHTML = "";
       seenIds.clear();
       supabaseLastId = 0;
+      supabaseLastTs = "";
       ablyLastTs = Date.now() - 60000;
       statusText.textContent = "Bağlanıyor...";
       addSystemMessage("Odaya bağlandın.");
@@ -453,11 +535,16 @@
       }
 
       if (supabaseReady) {
+        await purgeExpiredSupabaseMessages(currentRoom);
         const sbOk = await pollSupabaseMessages(currentRoom);
         if (sbOk) {
           supabasePollTimer = setInterval(() => {
             pollSupabaseMessages(currentRoom);
           }, 1800);
+          supabaseCleanupTimer = setInterval(() => {
+            purgeExpiredSupabaseMessages(currentRoom);
+            pruneExpiredDomMessages();
+          }, CLEANUP_INTERVAL_MS);
           return;
         }
       }
