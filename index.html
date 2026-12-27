@@ -112,6 +112,7 @@
     let channel = null;
     let ntfySource = null;
     let pollTimer = null;
+    let ablyPollTimer = null;
     let unreadCount = 0;
     let notifEnabled = false;
     const seenIds = new Set();
@@ -252,6 +253,9 @@
     // Firebase Console > Project settings > Your apps > Web'den aldığın bilgileri buraya yapıştır
     const MANUAL_FIREBASE_CONFIG = null;
 
+    // Ably Dashboard > API Keys kısmından aldığın key'i buraya yapıştır (örn. "xxxx.yyyy:zzzz")
+    const MANUAL_ABLY_KEY = "Ssu4dg.tzmBHA:Vvbs6pq2E5F-zPNIfYw9P6a0gjdUyVt0Vc5qRoMWyMc";
+
     async function initCloud() {
       try {
         let cfg = MANUAL_FIREBASE_CONFIG;
@@ -263,10 +267,14 @@
         appId = typeof __app_id !== "undefined" && __app_id ? __app_id : "default-app-id";
         const app = initializeApp(cfg);
         const auth = getAuth(app);
-        if (typeof __initial_auth_token !== "undefined" && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
+        try {
+          if (typeof __initial_auth_token !== "undefined" && __initial_auth_token) {
+            await signInWithCustomToken(auth, __initial_auth_token);
+          } else {
+            await signInAnonymously(auth);
+          }
+        } catch {
+          // Anonymous Auth kapalıysa test kurallı Firestore için devam et
         }
         db = getFirestore(app);
         cloudReady = true;
@@ -291,6 +299,10 @@
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
+      }
+      if (ablyPollTimer) {
+        clearInterval(ablyPollTimer);
+        ablyPollTimer = null;
       }
 
       messagesBox.innerHTML = "";
@@ -323,6 +335,34 @@
         } catch {
           cloudReady = false;
         }
+      }
+
+      if (MANUAL_ABLY_KEY) {
+        const channelName = encodeURIComponent(`anka_room_${currentRoom.toLowerCase()}_v1`);
+        const authHeader = "Basic " + btoa(MANUAL_ABLY_KEY);
+        let lastAblyTime = Date.now() - 5000;
+        statusText.textContent = "Canlı oda · Ably";
+
+        ablyPollTimer = setInterval(async () => {
+          try {
+            const url = `https://rest.ably.io/channels/${channelName}/messages?start=${lastAblyTime}&limit=30`;
+            const res = await fetch(url, {
+              headers: { Authorization: authHeader },
+              cache: "no-store"
+            });
+            if (!res.ok) return;
+            const items = await res.json();
+            for (const item of items) {
+              if (item.timestamp && item.timestamp >= lastAblyTime) {
+                lastAblyTime = item.timestamp + 1;
+              }
+              const decoded = typeof item.data === "string" ? JSON.parse(item.data) : item.data;
+              if (!decoded || decoded.senderNick === currentNick) continue;
+              addChatMessage(item.id || decoded.id, String(decoded.text || ""), false);
+            }
+          } catch {}
+        }, 1500);
+        return;
       }
 
       const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
@@ -429,6 +469,33 @@
         if (channel) {
           channel.postMessage({ id: localId, text, senderNick: currentNick });
         }
+
+        if (MANUAL_ABLY_KEY) {
+          const channelName = encodeURIComponent(`anka_room_${currentRoom.toLowerCase()}_v1`);
+          const authHeader = "Basic " + btoa(MANUAL_ABLY_KEY);
+          try {
+            const res = await fetch(`https://rest.ably.io/channels/${channelName}/messages`, {
+              method: "POST",
+              headers: {
+                Authorization: authHeader,
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({
+                id: localId,
+                name: "msg",
+                data: JSON.stringify({ id: localId, text, senderNick: currentNick })
+              })
+            });
+            if (!res.ok) throw new Error("ably_failed");
+            statusText.textContent = "Canlı oda · Ably iletildi";
+            return;
+          } catch {
+            statusText.textContent = "Ably · İletilemedi";
+            addSystemMessage("Karşı tarafa iletilemedi.");
+            return;
+          }
+        }
+
         const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
         try {
           const res = await fetch(`${NTFY_BASE}/${topic}`, {
@@ -467,6 +534,10 @@
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
+      }
+      if (ablyPollTimer) {
+        clearInterval(ablyPollTimer);
+        ablyPollTimer = null;
       }
       currentRoom = "";
       currentNick = "";
