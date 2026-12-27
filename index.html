@@ -266,9 +266,12 @@
     function getSupabaseHeaders(preferReturn = false) {
       const key = (MANUAL_SUPABASE_ANON_KEY || "").trim();
       const headers = {
-        apikey: key,
-        Authorization: `Bearer ${key}`
+        apikey: key
       };
+      // Eski JWT anon anahtarı (eyJ...) ise Bearer ekle; sb_publishable_ için çakışmayı önle
+      if (key.startsWith("eyJ")) {
+        headers.Authorization = `Bearer ${key}`;
+      }
       if (preferReturn) {
         headers["Content-Type"] = "application/json";
         headers["Prefer"] = "return=representation";
@@ -341,7 +344,8 @@
         });
 
         if (res.status === 401 || res.status === 403 || res.status === 404) {
-          addSystemMessage(`Supabase okuma hatası (${res.status}). Tablo/RLS kontrol et.`);
+          const detail = (await res.text().catch(() => "")).slice(0, 120);
+          addSystemMessage(`Supabase okuma hatası (${res.status}): ${detail || "Tablo/RLS kontrol et."}`);
           supabaseReady = false;
           return false;
         }
@@ -558,8 +562,13 @@
             statusText.textContent = "Canlı oda · Supabase";
             return;
           }
+          let detail = "";
+          try {
+            const errJson = await res.json();
           addSystemMessage(`Supabase yazma hatası (${res.status}).`);
           if (res.status === 401 || res.status === 403 || res.status === 404) {
+            const detail = (await res.text().catch(() => "")).slice(0, 120);
+            if (detail) addSystemMessage(detail);
             supabaseReady = false;
           }
         } catch {
