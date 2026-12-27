@@ -111,6 +111,7 @@
     let unsubscribeSnapshot = null;
     let channel = null;
     let ntfySource = null;
+    let pollTimer = null;
     let unreadCount = 0;
     let notifEnabled = false;
     const seenIds = new Set();
@@ -279,6 +280,10 @@
         ntfySource.close();
         ntfySource = null;
       }
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
 
       messagesBox.innerHTML = "";
       seenIds.clear();
@@ -311,23 +316,44 @@
       }
 
       const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
+      const handleIncoming = (raw) => {
+        try {
+          const decoded = typeof raw === "string" ? JSON.parse(raw) : raw;
+          if (!decoded || decoded.senderNick === currentNick) return;
+          addChatMessage(decoded.id, String(decoded.text || ""), false);
+        } catch {}
+      };
+
       try {
         ntfySource = new EventSource(`${NTFY_BASE}/${topic}/sse`);
         ntfySource.onmessage = (ev) => {
           try {
             const payload = JSON.parse(ev.data || "{}");
             if (payload.event !== "message" || !payload.message) return;
-            const decoded = JSON.parse(payload.message);
-            if (!decoded || decoded.senderNick === currentNick) return;
-            addChatMessage(decoded.id, String(decoded.text || ""), false);
+            handleIncoming(payload.message);
           } catch {}
         };
         ntfySource.onerror = () => {
-          statusText.textContent = "Bağlantı yenileniyor";
+          statusText.textContent = "Canlı oda (yedek)";
         };
       } catch {
         statusText.textContent = "Yerel oda";
       }
+
+      pollTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`${NTFY_BASE}/${topic}/json?since=30s&poll=1`, { cache: "no-store" });
+          if (!res.ok) return;
+          const txt = await res.text();
+          for (const line of txt.split("\n")) {
+            if (!line.trim()) continue;
+            const row = JSON.parse(line);
+            if (row.event === "message" && row.message) {
+              handleIncoming(row.message);
+            }
+          }
+        } catch {}
+      }, 2000);
     }
 
     joinScreen.addEventListener("submit", async (e) => {
@@ -395,12 +421,19 @@
         }
         const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
         try {
-          await fetch(`${NTFY_BASE}/${topic}`, {
+          const res = await fetch(`${NTFY_BASE}/${topic}`, {
             method: "POST",
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
             body: JSON.stringify({ id: localId, text, senderNick: currentNick })
           });
+          if (!res.ok) throw new Error("ntfy_failed");
         } catch {
-          addSystemMessage("Karşı tarafa iletilemedi.");
+          try {
+            const encoded = encodeURIComponent(JSON.stringify({ id: localId, text, senderNick: currentNick }));
+            await fetch(`${NTFY_BASE}/${topic}/publish?message=${encoded}`, { mode: "no-cors" });
+          } catch {
+            addSystemMessage("Karşı tarafa iletilemedi.");
+          }
         }
       }
     });
@@ -417,6 +450,10 @@
       if (ntfySource) {
         ntfySource.close();
         ntfySource = null;
+      }
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
       }
       currentRoom = "";
       currentNick = "";
