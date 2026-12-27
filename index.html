@@ -502,8 +502,9 @@
         }
 
         if (MANUAL_ABLY_KEY) {
+          const cleanKey = String(MANUAL_ABLY_KEY).trim();
           const channelName = encodeURIComponent(`anka_room_${currentRoom.toLowerCase()}_v1`);
-          const authHeader = "Basic " + btoa(MANUAL_ABLY_KEY);
+          const authHeader = "Basic " + btoa(cleanKey);
           try {
             const res = await fetch(`https://rest.ably.io/channels/${channelName}/messages`, {
               method: "POST",
