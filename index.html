@@ -343,7 +343,7 @@
             parsed = { text: String(item.data || ""), senderNick: "" };
           }
           if (!parsed || parsed.senderNick === currentNick) continue;
-          addChatMessage(msgId, String(parsed.text || ""), false);
+          addChatMessage(msgId, String(parsed.text || ""), false, String(parsed.senderNick || ""));
         }
         statusText.textContent = "Canlı oda · Ably";
         return true;
