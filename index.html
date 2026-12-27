@@ -113,7 +113,6 @@
     let channel = null;
     let ntfySource = null;
     let pollTimer = null;
-    let ablyPollTimer = null;
     let unreadCount = 0;
     let notifEnabled = false;
     const seenIds = new Set();
@@ -184,80 +183,28 @@
 
     function addSystemMessage(text) {
       const div = document.createElement("div");
-      div.className = "text-center text-[11px] text-slate-500 py-1";
-      div.textContent = text;
-      messagesBox.appendChild(div);
-      messagesBox.scrollTop = messagesBox.scrollHeight;
-    }
-
-    function addChatMessage(id, text, isMine) {
-      if (id && seenIds.has(id)) return;
-      if (id) seenIds.add(id);
-
-      const wrap = document.createElement("div");
-      wrap.className = `flex ${isMine ? "justify-end" : "justify-start"}`;
-
-      const bubble = document.createElement("div");
-      bubble.className = isMine
-        ? "max-w-[80%] px-3.5 py-2 rounded-2xl rounded-br-sm bg-blue-600 text-white text-sm break-words"
-        : "max-w-[80%] px-3.5 py-2 rounded-2xl rounded-bl-sm bg-[#141923] border border-slate-800 text-slate-100 text-sm break-words";
-      bubble.textContent = text;
-
-      wrap.appendChild(bubble);
-      messagesBox.appendChild(wrap);
-      messagesBox.scrollTop = messagesBox.scrollHeight;
-
-      if (!isMine) {
-        playPing();
-        if (navigator.vibrate) {
-          try { navigator.vibrate(120); } catch {}
-        }
-        if (document.hidden) {
-          unreadCount += 1;
-          document.title = `(${unreadCount}) Anonim Oda`;
-          if (notifEnabled && "Notification" in window && Notification.permission === "granted") {
-            try {
-              new Notification("Anonim Oda", { body: "Yeni mesaj geldi." });
-            } catch {}
-          }
-        }
-      }
-    }
-
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) {
-        unreadCount = 0;
-        document.title = "Anonim Oda";
-      }
-    });
-
-    notifBtn.addEventListener("click", async () => {
-      if (!("Notification" in window)) {
-        addSystemMessage("Bu cihaz tarayıcı bildirimini desteklemiyor.");
-        return;
-      }
-      if (Notification.permission === "granted") {
-        notifEnabled = !notifEnabled;
-        notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
-        return;
-      }
-      const perm = await Notification.requestPermission();
-      notifEnabled = perm === "granted";
-      notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
-    });
-
-    // Bulut bağlantısı (Firestore yapılandırması varsa kullanır, yoksa yedek kanala düşer)
+    // Bulut bağlantısı (Firestore varsa onu, yoksa Ably'yi, o da olmazsa ntfy.sh + BroadcastChannel kullanır)
     let db = null;
     let appId = "default-app-id";
     let cloudReady = false;
-
-    // Firebase Console > Project settings > Your apps > Web'den aldığın bilgileri buraya yapıştır
     const MANUAL_FIREBASE_CONFIG = null;
+    const MANUAL_ABLY_KEY = "Ssu4dg.IB18Bw:mVH_DmvS5TeRBrfg2vBjZgYy2RQR7IXeV51Q0T1cBJw";
+    const ABLY_REST_BASE = "https://rest.ably.io";
+    let ablyAuthHeader = "";
+    let ablyPollTimer = null;
+    let ablyLastTs = 0;
 
-    // Ably Dashboard > API Keys kısmından aldığın key'i buraya yapıştır (örn. "xxxx.yyyy:zzzz")
-    const MANUAL_ABLY_KEY = "";
+    function buildAblyAuthHeader(key) {
+      try {
+        if (!key || !key.includes(":")) return "";
+        return "Basic " + btoa(key.trim());
+      } catch {
+        return "";
+      }
+    }
 
     async function initCloud() {
+      ablyAuthHeader = buildAblyAuthHeader(MANUAL_ABLY_KEY);
       try {
         let cfg = MANUAL_FIREBASE_CONFIG;
         if (!cfg && typeof __firebase_config !== "undefined" && __firebase_config) {
@@ -274,9 +221,7 @@
           } else {
             await signInAnonymously(auth);
           }
-        } catch {
-          // Anonymous Auth kapalıysa test kurallı Firestore için devam et
-        }
+        } catch {}
         db = getFirestore(app);
         cloudReady = true;
       } catch {
@@ -293,6 +238,10 @@
         channel.close();
         channel = null;
       }
+      if (ablyPollTimer) {
+        clearInterval(ablyPollTimer);
+        ablyPollTimer = null;
+      }
       if (ntfySource) {
         ntfySource.close();
         ntfySource = null;
@@ -301,9 +250,49 @@
         clearInterval(pollTimer);
         pollTimer = null;
       }
-      if (ablyPollTimer) {
-        clearInterval(ablyPollTimer);
-        ablyPollTimer = null;
+    }
+
+    async function pollAblyMessages(channelName) {
+      if (!ablyAuthHeader) return false;
+      try {
+        const url = `${ABLY_REST_BASE}/channels/${encodeURIComponent(channelName)}/messages?limit=30`;
+        const res = await fetch(url, {
+          headers: { Authorization: ablyAuthHeader },
+          cache: "no-store"
+        });
+        if (res.status === 401 || res.status === 403) {
+          statusText.textContent = `Ably hatası (${res.status})`;
+          ablyAuthHeader = "";
+          return false;
+        }
+        if (!res.ok) return false;
+
+        const list = await res.json();
+        if (!Array.isArray(list)) return true;
+
+        // Ably mesajları genelde en yeniden eskiye gelir; kronolojik sırala
+        const ordered = [...list].reverse();
+        for (const item of ordered) {
+          const ts = Number(item.timestamp || 0);
+          if (ts && ts <= ablyLastTs) continue;
+          if (ts > ablyLastTs) ablyLastTs = ts;
+
+          const msgId = item.id || `${ts}_${item.name || ""}`;
+          if (seenIds.has(msgId)) continue;
+
+          let parsed = null;
+          try {
+            parsed = typeof item.data === "string" ? JSON.parse(item.data) : item.data;
+          } catch {
+            parsed = { text: String(item.data || ""), senderNick: "" };
+          }
+          if (!parsed || parsed.senderNick === currentNick) continue;
+          addChatMessage(msgId, String(parsed.text || ""), false);
+        }
+        statusText.textContent = "Canlı oda · Ably";
+        return true;
+      } catch {
+        return false;
       }
     }
 
@@ -312,6 +301,7 @@
 
       messagesBox.innerHTML = "";
       seenIds.clear();
+      ablyLastTs = Date.now() - 60000;
       statusText.textContent = "Canlı oda";
       addSystemMessage("Odaya bağlandın.");
 
@@ -342,67 +332,19 @@
         }
       }
 
-      if (MANUAL_ABLY_KEY) {
-        const cleanKey = String(MANUAL_ABLY_KEY).trim();
-        const channelName = encodeURIComponent(`anka_room_${currentRoom.toLowerCase()}_v1`);
-        const authHeader = "Basic " + btoa(cleanKey);
-        const seenAblyIds = new Set();
-        let ablyUnauthorized = false;
-        statusText.textContent = "Ably bağlanıyor...";
+      const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
+      let ablyOk = false;
 
-        const fetchAblyMessages = async (isInitialCheck = false) => {
-          if (ablyUnauthorized) return;
-          try {
-            const url = `https://rest.ably.io/channels/${channelName}/messages?limit=30`;
-            const res = await fetch(url, {
-              headers: { Authorization: authHeader },
-              cache: "no-store"
-            });
-            if (res.status === 401 || res.status === 403) {
-              ablyUnauthorized = true;
-              if (ablyPollTimer) {
-                clearInterval(ablyPollTimer);
-                ablyPollTimer = null;
-              }
-              statusText.textContent = `Ably hatası (${res.status})`;
-              addSystemMessage("Ably anahtarı reddedildi (401/403). Anahtarı ve kanal yetkilerini kontrol et.");
-              return;
-            }
-            if (!res.ok) {
-              if (isInitialCheck) statusText.textContent = `Ably hatası (${res.status})`;
-              return;
-            }
-
-            statusText.textContent = "Canlı oda · Ably";
-            const items = await res.json();
-            if (!Array.isArray(items)) return;
-
-            for (const item of [...items].reverse()) {
-              const itemKey = item.id || `${item.timestamp}_${item.name || ""}`;
-              if (seenAblyIds.has(itemKey)) continue;
-              seenAblyIds.add(itemKey);
-
-              let decoded = item.data;
-              if (typeof decoded === "string") {
-                try { decoded = JSON.parse(decoded); } catch { decoded = { text: decoded }; }
-              }
-              if (!decoded || decoded.senderNick === currentNick) continue;
-              addChatMessage(item.id || decoded.id, String(decoded.text || ""), false);
-            }
-          } catch {
-            if (isInitialCheck) {
-              statusText.textContent = "Ably · Ağ hatası";
-              addSystemMessage("Ably sunucusuna ulaşılamadı.");
-            }
-          }
-        };
-
-        await fetchAblyMessages(true);
-        ablyPollTimer = setInterval(() => fetchAblyMessages(false), 1500);
-        return;
+      if (ablyAuthHeader) {
+        ablyOk = await pollAblyMessages(topic);
+        if (ablyOk) {
+          ablyPollTimer = setInterval(() => {
+            pollAblyMessages(topic);
+          }, 1800);
+          return;
+        }
       }
 
-      const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
       const handleIncoming = (raw) => {
         try {
           const decoded = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -421,7 +363,7 @@
           } catch {}
         };
         ntfySource.onerror = () => {
-          statusText.textContent = "Canlı oda (yedek)";
+          statusText.textContent = "Canlı oda · ntfy";
         };
       } catch {
         statusText.textContent = "Yerel oda";
@@ -501,57 +443,56 @@
         } catch {
           addSystemMessage("Mesaj gönderilemedi.");
         }
-      } else {
-        addChatMessage(localId, text, true);
-        if (channel) {
-          channel.postMessage({ id: localId, text, senderNick: currentNick });
-        }
+        return;
+      }
 
-        if (MANUAL_ABLY_KEY) {
-          const cleanKey = String(MANUAL_ABLY_KEY).trim();
-          const channelName = encodeURIComponent(`anka_room_${currentRoom.toLowerCase()}_v1`);
-          const authHeader = "Basic " + btoa(cleanKey);
-          try {
-            const res = await fetch(`https://rest.ably.io/channels/${channelName}/messages`, {
-              method: "POST",
-              headers: {
-                Authorization: authHeader,
-                "Content-Type": "application/json"
-              },
-              body: JSON.stringify({
-                id: localId,
-                name: "msg",
-                data: JSON.stringify({ id: localId, text, senderNick: currentNick })
-              })
-            });
-            if (!res.ok) throw new Error("ably_failed");
+      addChatMessage(localId, text, true);
+      if (channel) {
+        channel.postMessage({ id: localId, text, senderNick: currentNick });
+      }
+
+      const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
+
+      if (ablyAuthHeader) {
+        try {
+          const res = await fetch(`${ABLY_REST_BASE}/channels/${encodeURIComponent(topic)}/messages`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: ablyAuthHeader
+            },
+            body: JSON.stringify({
+              name: "msg",
+              data: JSON.stringify({ id: localId, text, senderNick: currentNick })
+            })
+          });
+          if (res.ok) {
             statusText.textContent = "Canlı oda · Ably iletildi";
             return;
-          } catch {
-            statusText.textContent = "Ably · İletilemedi";
-            addSystemMessage("Karşı tarafa iletilemedi.");
-            return;
           }
-        }
+          if (res.status === 401 || res.status === 403) {
+            statusText.textContent = `Ably hatası (${res.status})`;
+            ablyAuthHeader = "";
+          }
+        } catch {}
+      }
 
-        const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
+      try {
+        const res = await fetch(`${NTFY_BASE}/${topic}`, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+          body: JSON.stringify({ id: localId, text, senderNick: currentNick })
+        });
+        if (!res.ok) throw new Error("ntfy_failed");
+        statusText.textContent = "Canlı oda · İletildi";
+      } catch {
         try {
-          const res = await fetch(`${NTFY_BASE}/${topic}`, {
-            method: "POST",
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: JSON.stringify({ id: localId, text, senderNick: currentNick })
-          });
-          if (!res.ok) throw new Error("ntfy_failed");
-          statusText.textContent = "Canlı oda · İletildi";
+          const encoded = encodeURIComponent(JSON.stringify({ id: localId, text, senderNick: currentNick }));
+          await fetch(`${NTFY_BASE}/${topic}/publish?message=${encoded}`, { mode: "no-cors" });
+          statusText.textContent = "Canlı oda · Yedek gönderim";
         } catch {
-          try {
-            const encoded = encodeURIComponent(JSON.stringify({ id: localId, text, senderNick: currentNick }));
-            await fetch(`${NTFY_BASE}/${topic}/publish?message=${encoded}`, { mode: "no-cors" });
-            statusText.textContent = "Canlı oda · Yedek gönderim";
-          } catch {
-            statusText.textContent = "Yerel oda · İletilemedi";
-            addSystemMessage("Karşı tarafa iletilemedi.");
-          }
+          statusText.textContent = "Yerel oda · İletilemedi";
+          addSystemMessage("Karşı tarafa iletilemedi.");
         }
       }
     });
