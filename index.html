@@ -179,17 +179,7 @@
       if (!joinScreen.classList.contains("hidden")) {
         updateBanUI();
       }
-    }, 1000);
-
-    function addSystemMessage(text) {
-      const div = document.createElement("div");
-      div.className = "text-center text-xs text-slate-500 py-1";
-      div.textContent = text;
-      messagesBox.appendChild(div);
-      messagesBox.scrollTop = messagesBox.scrollHeight;
-    }
-
-    function addChatMessage(id, text, isSelf) {
+    function addChatMessage(id, text, isSelf, senderNick = "") {
       if (id && seenIds.has(id)) return;
       if (id) seenIds.add(id);
 
@@ -200,7 +190,17 @@
       bubble.className = isSelf
         ? "max-w-[80%] px-3.5 py-2 rounded-2xl bg-blue-600 text-white text-sm break-words"
         : "max-w-[80%] px-3.5 py-2 rounded-2xl bg-slate-800 text-slate-100 text-sm break-words";
-      bubble.textContent = text;
+
+      if (!isSelf && senderNick) {
+        const tag = document.createElement("div");
+        tag.className = "text-[10px] font-semibold text-blue-300 mb-0.5";
+        tag.textContent = senderNick;
+        bubble.appendChild(tag);
+      }
+
+      const body = document.createElement("div");
+      body.textContent = text;
+      bubble.appendChild(body);
 
       wrap.appendChild(bubble);
       messagesBox.appendChild(wrap);
@@ -209,7 +209,7 @@
       if (!isSelf) {
         playPing();
         if (notifEnabled && document.hidden && "Notification" in window && Notification.permission === "granted") {
-          try { new Notification("Anonim Oda", { body: text }); } catch {}
+          try { new Notification(senderNick || "Anonim Oda", { body: text }); } catch {}
         }
       }
     }
@@ -234,7 +234,7 @@
     let appId = "default-app-id";
     let cloudReady = false;
     const MANUAL_FIREBASE_CONFIG = null;
-    const MANUAL_ABLY_KEY = "Ssu4dg.IB18Bw:mVH_DmvS5TeRBrfg2vBjZgYy2RQR7IXeV51Q0T1cBJw";
+    const MANUAL_ABLY_KEY = "";
     const ABLY_REST_BASE = "https://rest.ably.io";
     let ablyAuthHeader = "";
     let ablyPollTimer = null;
@@ -394,13 +394,14 @@
       const handleIncoming = (raw) => {
         try {
           const decoded = typeof raw === "string" ? JSON.parse(raw) : raw;
-          if (!decoded || decoded.senderNick === currentNick) return;
-          addChatMessage(decoded.id, String(decoded.text || ""), false);
+          if (!decoded || !decoded.text) return;
+          if (decoded.senderNick === currentNick) return;
+          addChatMessage(decoded.id, String(decoded.text || ""), false, String(decoded.senderNick || ""));
         } catch {}
       };
 
       try {
-        ntfySource = new EventSource(`${NTFY_BASE}/${topic}/sse`);
+        ntfySource = new EventSource(`${NTFY_BASE}/${topic}/sse?since=1m`);
         ntfySource.onmessage = (ev) => {
           try {
             const payload = JSON.parse(ev.data || "{}");
@@ -409,11 +410,27 @@
           } catch {}
         };
         ntfySource.onerror = () => {
-          statusText.textContent = "Canlı oda · ntfy";
+          statusText.textContent = "Canlı oda · ntfy (yedek)";
         };
       } catch {
         statusText.textContent = "Yerel oda";
       }
+
+      pollTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`${NTFY_BASE}/${topic}/json?since=2m&poll=1`, { cache: "no-store" });
+          if (!res.ok) return;
+          const txt = await res.text();
+          for (const line of txt.split("\n")) {
+            if (!line.trim()) continue;
+            const row = JSON.parse(line);
+            if (row.event === "message" && row.message) {
+              handleIncoming(row.message);
+            }
+          }
+        } catch {}
+      }, 1500);
+    }
 
       pollTimer = setInterval(async () => {
         try {
@@ -492,7 +509,7 @@
         return;
       }
 
-      addChatMessage(localId, text, true);
+      addChatMessage(localId, text, true, currentNick);
       if (channel) {
         channel.postMessage({ id: localId, text, senderNick: currentNick });
       }
