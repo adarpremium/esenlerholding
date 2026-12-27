@@ -117,6 +117,7 @@
     const seenIds = new Set();
     const NTFY_BASE = "https://ntfy.sh";
     let audioCtx = null;
+
     function playPing() {
       try {
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -237,6 +238,12 @@
         notifEnabled = !notifEnabled;
         notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
         return;
+      }
+      const perm = await Notification.requestPermission();
+      notifEnabled = perm === "granted";
+      notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+    });
+
     // Bulut bağlantısı (Firestore yapılandırması varsa kullanır, yoksa yedek kanala düşer)
     let db = null;
     let appId = "default-app-id";
