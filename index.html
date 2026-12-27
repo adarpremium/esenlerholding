@@ -237,21 +237,22 @@
         notifEnabled = !notifEnabled;
         notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
         return;
-      }
-      const perm = await Notification.requestPermission();
-      notifEnabled = perm === "granted";
-      notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
-    });
-
-    // Bulut bağlantısı (varsa Firestore, yoksa yerel sekme senkronu)
+    // Bulut bağlantısı (Firestore yapılandırması varsa kullanır, yoksa yedek kanala düşer)
     let db = null;
     let appId = "default-app-id";
     let cloudReady = false;
 
+    // Firebase Console > Project settings > Your apps > Web'den aldığın bilgileri buraya yapıştır
+    const MANUAL_FIREBASE_CONFIG = null;
+
     async function initCloud() {
       try {
-        if (typeof __firebase_config === "undefined" || !__firebase_config) return;
-        const cfg = JSON.parse(__firebase_config);
+        let cfg = MANUAL_FIREBASE_CONFIG;
+        if (!cfg && typeof __firebase_config !== "undefined" && __firebase_config) {
+          cfg = typeof __firebase_config === "string" ? JSON.parse(__firebase_config) : __firebase_config;
+        }
+        if (!cfg || !cfg.apiKey || !cfg.projectId) return;
+
         appId = typeof __app_id !== "undefined" && __app_id ? __app_id : "default-app-id";
         const app = initializeApp(cfg);
         const auth = getAuth(app);
@@ -310,6 +311,8 @@
               addChatMessage(change.doc.id, String(data.text || ""), data.senderNick === currentNick);
             });
           });
+          statusText.textContent = "Canlı oda · Firestore";
+          return;
         } catch {
           cloudReady = false;
         }
@@ -427,11 +430,14 @@
             body: JSON.stringify({ id: localId, text, senderNick: currentNick })
           });
           if (!res.ok) throw new Error("ntfy_failed");
+          statusText.textContent = "Canlı oda · İletildi";
         } catch {
           try {
             const encoded = encodeURIComponent(JSON.stringify({ id: localId, text, senderNick: currentNick }));
             await fetch(`${NTFY_BASE}/${topic}/publish?message=${encoded}`, { mode: "no-cors" });
+            statusText.textContent = "Canlı oda · Yedek gönderim";
           } catch {
+            statusText.textContent = "Yerel oda · İletilemedi";
             addSystemMessage("Karşı tarafa iletilemedi.");
           }
         }
