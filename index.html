@@ -343,8 +343,8 @@
           cache: "no-store"
         });
 
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          const detail = (await res.text().catch(() => "")).slice(0, 120);
+        if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) {
+          const detail = (await res.text().catch(() => "")).slice(0, 140);
           addSystemMessage(`Supabase okuma hatası (${res.status}): ${detail || "Tablo/RLS kontrol et."}`);
           supabaseReady = false;
           return false;
