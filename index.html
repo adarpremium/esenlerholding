@@ -70,11 +70,7 @@
       <div id="messagesBox" class="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#07090d]"></div>
 
       <form id="sendForm" class="p-3 border-t border-slate-800/80 bg-[#0b0e14] flex items-center gap-2">
-        <button id="gifBtn" type="button" title="GIF ekle"
-          class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 transition">
-          GIF
-        </button>
-        <input id="msgInput" type="text" autocomplete="off" placeholder="Mesaj yaz veya GIF URL yapıştır..."
+        <input id="msgInput" type="text" autocomplete="off" placeholder="Mesaj yaz..."
           class="flex-1 px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500" />
         <button type="submit"
           class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-medium text-white transition">
@@ -110,7 +106,6 @@
     const messagesBox = document.getElementById("messagesBox");
     const sendForm = document.getElementById("sendForm");
     const msgInput = document.getElementById("msgInput");
-    const gifBtn = document.getElementById("gifBtn");
     const notifBtn = document.getElementById("notifBtn");
     const leaveBtn = document.getElementById("leaveBtn");
 
@@ -212,13 +207,13 @@
       messagesBox.appendChild(div);
       messagesBox.scrollTop = messagesBox.scrollHeight;
     }
-
-    function addChatMessage(id, text, isSelf, senderNick = "") {
+    function addChatMessage(id, text, isSelf, senderNick = "", createdMs = Date.now()) {
       if (id && seenIds.has(id)) return;
       if (id) seenIds.add(id);
 
       const wrap = document.createElement("div");
       wrap.className = `flex ${isSelf ? "justify-end" : "justify-start"}`;
+      wrap.setAttribute("data-created-at", String(createdMs || Date.now()));
 
       const bubble = document.createElement("div");
       bubble.className = isSelf
@@ -233,21 +228,7 @@
       }
 
       const body = document.createElement("div");
-      const trimmed = String(text || "").trim();
-      const isGifUrl = /^https?:\/\/.+\.(gif|webp)(\?.*)?$/i.test(trimmed);
-      if (isGifUrl) {
-        const img = document.createElement("img");
-        img.src = trimmed;
-        img.alt = "GIF";
-        img.loading = "lazy";
-        img.className = "rounded-xl max-h-48 w-auto object-cover border border-slate-700/60";
-        img.onerror = () => {
-          img.replaceWith(document.createTextNode(trimmed));
-        };
-        body.appendChild(img);
-      } else {
-        body.textContent = text;
-      }
+      body.textContent = text;
       bubble.appendChild(body);
 
       wrap.appendChild(bubble);
@@ -275,18 +256,6 @@
       const perm = await Notification.requestPermission();
       notifEnabled = perm === "granted";
       notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
-    });
-
-    gifBtn.addEventListener("click", () => {
-      const sampleGifs = [
-        "https://media.giphy.com/media/ICOgUNjpvO0PC/giphy.gif",
-        "https://media.giphy.com/media/3o7abB06u9bNzA8lu8/giphy.gif",
-        "https://media.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.gif"
-      ];
-      const current = msgInput.value.trim();
-      const idx = sampleGifs.indexOf(current);
-      msgInput.value = sampleGifs[(idx + 1) % sampleGifs.length];
-      msgInput.focus();
     });
 
     function buildAblyAuthHeader(key) {
@@ -419,7 +388,9 @@
         if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) {
           const detail = (await res.text().catch(() => "")).slice(0, 140);
           addSystemMessage(`Supabase okuma hatası (${res.status}): ${detail || "Tablo/RLS kontrol et."}`);
-          supabaseReady = false;
+          if (res.status === 401 || res.status === 403) {
+            supabaseReady = false;
+          }
           return false;
         }
         if (!res.ok) return false;
@@ -535,9 +506,9 @@
       }
 
       if (supabaseReady) {
-        await purgeExpiredSupabaseMessages(currentRoom);
         const sbOk = await pollSupabaseMessages(currentRoom);
         if (sbOk) {
+          purgeExpiredSupabaseMessages(currentRoom);
           supabasePollTimer = setInterval(() => {
             pollSupabaseMessages(currentRoom);
           }, 1800);
