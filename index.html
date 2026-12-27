@@ -110,11 +110,11 @@
     let currentNick = "";
     let unsubscribeSnapshot = null;
     let channel = null;
+    let ntfySource = null;
     let unreadCount = 0;
     let notifEnabled = false;
     const seenIds = new Set();
-
-    // Web Audio kısa bildirim sesi
+    const NTFY_BASE = "https://ntfy.sh";
     let audioCtx = null;
     function playPing() {
       try {
@@ -266,12 +266,72 @@
       }
     }
 
-    initCloud();
+    async function connectRoomListeners() {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+      if (channel) {
+        channel.close();
+        channel = null;
+      }
+      if (ntfySource) {
+        ntfySource.close();
+        ntfySource = null;
+      }
+
+      messagesBox.innerHTML = "";
+      seenIds.clear();
+      statusText.textContent = "Canlı oda";
+      addSystemMessage("Odaya bağlandın.");
+
+      if ("BroadcastChannel" in window) {
+        channel = new BroadcastChannel(`anka_room_${currentRoom}`);
+        channel.onmessage = (ev) => {
+          const msg = ev.data || {};
+          if (msg.senderNick !== currentNick) {
+            addChatMessage(msg.id, String(msg.text || ""), false);
+          }
+        };
+      }
+
+      if (cloudReady && db) {
+        try {
+          const colRef = collection(db, "artifacts", appId, "public", "data", `room_${currentRoom}_messages`);
+          unsubscribeSnapshot = onSnapshot(colRef, (snap) => {
+            snap.docChanges().forEach((change) => {
+              if (change.type !== "added") return;
+              const data = change.doc.data() || {};
+              addChatMessage(change.doc.id, String(data.text || ""), data.senderNick === currentNick);
+            });
+          });
+        } catch {
+          cloudReady = false;
+        }
+      }
+
+      const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
+      try {
+        ntfySource = new EventSource(`${NTFY_BASE}/${topic}/sse`);
+        ntfySource.onmessage = (ev) => {
+          try {
+            const payload = JSON.parse(ev.data || "{}");
+            if (payload.event !== "message" || !payload.message) return;
+            const decoded = JSON.parse(payload.message);
+            if (!decoded || decoded.senderNick === currentNick) return;
+            addChatMessage(decoded.id, String(decoded.text || ""), false);
+          } catch {}
+        };
+        ntfySource.onerror = () => {
+          statusText.textContent = "Bağlantı yenileniyor";
+        };
+      } catch {
+        statusText.textContent = "Yerel oda";
+      }
+    }
 
     joinScreen.addEventListener("submit", async (e) => {
       e.preventDefault();
-      clearError();
-
       if (updateBanUI()) return;
 
       const code = roomCodeInput.value.trim().toUpperCase();
@@ -282,61 +342,30 @@
         localStorage.setItem(ATTEMPT_KEY, String(attempts));
         if (attempts >= MAX_ATTEMPTS) {
           localStorage.setItem(BAN_KEY, String(Date.now() + BAN_MS));
+          localStorage.removeItem(ATTEMPT_KEY);
           updateBanUI();
-        } else {
-          showError(`Hatalı oda kodu. Kalan hak: ${MAX_ATTEMPTS - attempts}`);
+          return;
         }
+        showError(`Hatalı oda kodu. Kalan hak: ${MAX_ATTEMPTS - attempts}`);
         return;
       }
 
       if (!ALLOWED_NICKS.has(nick)) {
-        showError("GEÇERSİZ KULLANICI ADI");
+        showError("Geçersiz takma kullanıcı adı (ANKA1 - ANKA4).");
         return;
       }
 
       localStorage.removeItem(ATTEMPT_KEY);
+      clearError();
       currentRoom = code;
       currentNick = nick;
 
       joinScreen.classList.add("hidden");
       chatScreen.classList.remove("hidden");
       chatHeaderControls.classList.remove("hidden");
-      messagesBox.innerHTML = "";
-      seenIds.clear();
 
-      if (cloudReady && db) {
-        statusText.textContent = "Canlı oda";
-        addSystemMessage("Odaya bağlandın.");
-        const colRef = collection(db, "artifacts", appId, "public", "data", `room_${currentRoom}_messages`);
-        unsubscribeSnapshot = onSnapshot(
-          colRef,
-          (snap) => {
-            snap.docChanges().forEach((change) => {
-              if (change.type === "added") {
-                const data = change.doc.data() || {};
-                const isMine = data.senderNick === currentNick;
-                addChatMessage(change.doc.id, String(data.text || ""), isMine);
-              }
-            });
-          },
-          () => {
-            addSystemMessage("Bağlantı kesildi.");
-          }
-        );
-      } else {
-        statusText.textContent = "Yerel oda";
-        addSystemMessage("Odaya bağlandın.");
-        if ("BroadcastChannel" in window) {
-          channel = new BroadcastChannel(`anka_room_${currentRoom}`);
-          channel.onmessage = (ev) => {
-            const msg = ev.data || {};
-            if (msg.senderNick !== currentNick) {
-              addChatMessage(msg.id, String(msg.text || ""), false);
-            }
-          };
-        }
-      }
-
+      await initCloud();
+      await connectRoomListeners();
       msgInput.focus();
     });
 
@@ -364,6 +393,15 @@
         if (channel) {
           channel.postMessage({ id: localId, text, senderNick: currentNick });
         }
+        const topic = `anka_room_${currentRoom.toLowerCase()}_v1`;
+        try {
+          await fetch(`${NTFY_BASE}/${topic}`, {
+            method: "POST",
+            body: JSON.stringify({ id: localId, text, senderNick: currentNick })
+          });
+        } catch {
+          addSystemMessage("Karşı tarafa iletilemedi.");
+        }
       }
     });
 
@@ -375,6 +413,10 @@
       if (channel) {
         channel.close();
         channel = null;
+      }
+      if (ntfySource) {
+        ntfySource.close();
+        ntfySource = null;
       }
       currentRoom = "";
       currentNick = "";
