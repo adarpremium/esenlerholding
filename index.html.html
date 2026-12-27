@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#050608" />
+  <title>Anonim Oda</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { color-scheme: dark; }
+    html, body {
+      background-color: #050608 !important;
+      color: #f1f5f9 !important;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+    }
+    input, textarea, select, button { color-scheme: dark; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #090b0f; }
+    ::-webkit-scrollbar-thumb { background: #262e3d; border-radius: 999px; }
+  </style>
+</head>
+<body class="bg-[#050608] text-slate-100 min-h-screen flex items-center justify-center p-4 selection:bg-blue-600/40 selection:text-white">
+  <div class="w-full max-w-md bg-[#0b0e14] border border-slate-800/90 rounded-2xl shadow-2xl overflow-hidden">
+    <!-- Üst Başlık -->
+    <div class="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between bg-[#0e121a]">
+      <div>
+        <h1 class="text-base font-semibold tracking-tight text-white">Anonim Oda</h1>
+        <p id="statusText" class="text-xs text-slate-400">Giriş bekleniyor</p>
+      </div>
+      <div id="chatHeaderControls" class="hidden flex items-center gap-2">
+        <button id="notifBtn" type="button" title="Bildirimleri aç/kapat"
+          class="px-2.5 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+          Zil: Kapalı
+        </button>
+        <button id="leaveBtn" type="button"
+          class="px-2.5 py-1.5 text-xs rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-200 border border-red-800/60 transition">
+          Çık
+        </button>
+      </div>
+    </div>
+
+    <!-- Giriş Ekranı -->
+    <form id="joinScreen" class="p-5 space-y-4">
+      <div>
+        <label for="roomCodeInput" class="block text-xs font-medium text-slate-300 mb-1.5">Oda Kodu</label>
+        <input id="roomCodeInput" type="text" autocomplete="off" required
+          class="w-full px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500" />
+      </div>
+
+      <div>
+        <label for="nickInput" class="block text-xs font-medium text-slate-300 mb-1.5">
+          Takma Kullanıcı Adı <span class="text-red-400">*</span>
+        </label>
+        <input id="nickInput" type="text" autocomplete="off" required
+          class="w-full px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500" />
+      </div>
+
+      <p id="errorBox" class="hidden text-xs font-medium text-red-400 bg-red-950/40 border border-red-900/60 rounded-xl px-3 py-2"></p>
+
+      <button id="joinBtn" type="submit"
+        class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-medium text-white transition">
+        Odaya Gir
+      </button>
+    </form>
+
+    <!-- Sohbet Ekranı -->
+    <div id="chatScreen" class="hidden flex flex-col h-[72vh] max-h-[600px]">
+      <div id="messagesBox" class="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#07090d]"></div>
+
+      <form id="sendForm" class="p-3 border-t border-slate-800/80 bg-[#0b0e14] flex items-center gap-2">
+        <input id="msgInput" type="text" autocomplete="off" placeholder="Mesaj yaz..."
+          class="flex-1 px-3.5 py-2.5 rounded-xl bg-[#07090d] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500" />
+        <button type="submit"
+          class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-medium text-white transition">
+          Gönder
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, addDoc, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const REQUIRED_CODE = "ANKA72";
+    const ALLOWED_NICKS = new Set(["ANKA1", "ANKA2", "ANKA3", "ANKA4"]);
+    const MAX_ATTEMPTS = 3;
+    const BAN_MS = 24 * 60 * 60 * 1000;
+
+    const BAN_KEY = "anka_room_ban_until";
+    const ATTEMPT_KEY = "anka_room_attempts";
+
+    const joinScreen = document.getElementById("joinScreen");
+    const chatScreen = document.getElementById("chatScreen");
+    const chatHeaderControls = document.getElementById("chatHeaderControls");
+    const roomCodeInput = document.getElementById("roomCodeInput");
+    const nickInput = document.getElementById("nickInput");
+    const errorBox = document.getElementById("errorBox");
+    const joinBtn = document.getElementById("joinBtn");
+    const statusText = document.getElementById("statusText");
+    const messagesBox = document.getElementById("messagesBox");
+    const sendForm = document.getElementById("sendForm");
+    const msgInput = document.getElementById("msgInput");
+    const notifBtn = document.getElementById("notifBtn");
+    const leaveBtn = document.getElementById("leaveBtn");
+
+    let currentRoom = "";
+    let currentNick = "";
+    let unsubscribeSnapshot = null;
+    let channel = null;
+    let unreadCount = 0;
+    let notifEnabled = false;
+    const seenIds = new Set();
+
+    // Web Audio kısa bildirim sesi
+    let audioCtx = null;
+    function playPing() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 740;
+        gain.gain.value = 0.04;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.12);
+      } catch {}
+    }
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.classList.remove("hidden");
+    }
+
+    function clearError() {
+      errorBox.textContent = "";
+      errorBox.classList.add("hidden");
+    }
+
+    function getBanRemainingMs() {
+      const until = Number(localStorage.getItem(BAN_KEY) || 0);
+      if (!until) return 0;
+      const rem = until - Date.now();
+      if (rem <= 0) {
+        localStorage.removeItem(BAN_KEY);
+        localStorage.removeItem(ATTEMPT_KEY);
+        return 0;
+      }
+      return rem;
+    }
+
+    function formatRemaining(ms) {
+      const totalSec = Math.ceil(ms / 1000);
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function updateBanUI() {
+      const rem = getBanRemainingMs();
+      if (rem > 0) {
+        joinBtn.disabled = true;
+        showError(`24 saatlik giriş engeli aktif. Kalan süre: ${formatRemaining(rem)}`);
+        return true;
+      }
+      joinBtn.disabled = false;
+      return false;
+    }
+
+    setInterval(() => {
+      if (!joinScreen.classList.contains("hidden")) {
+        updateBanUI();
+      }
+    }, 1000);
+
+    function addSystemMessage(text) {
+      const div = document.createElement("div");
+      div.className = "text-center text-[11px] text-slate-500 py-1";
+      div.textContent = text;
+      messagesBox.appendChild(div);
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+    }
+
+    function addChatMessage(id, text, isMine) {
+      if (id && seenIds.has(id)) return;
+      if (id) seenIds.add(id);
+
+      const wrap = document.createElement("div");
+      wrap.className = `flex ${isMine ? "justify-end" : "justify-start"}`;
+
+      const bubble = document.createElement("div");
+      bubble.className = isMine
+        ? "max-w-[80%] px-3.5 py-2 rounded-2xl rounded-br-sm bg-blue-600 text-white text-sm break-words"
+        : "max-w-[80%] px-3.5 py-2 rounded-2xl rounded-bl-sm bg-[#141923] border border-slate-800 text-slate-100 text-sm break-words";
+      bubble.textContent = text;
+
+      wrap.appendChild(bubble);
+      messagesBox.appendChild(wrap);
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+
+      if (!isMine) {
+        playPing();
+        if (navigator.vibrate) {
+          try { navigator.vibrate(120); } catch {}
+        }
+        if (document.hidden) {
+          unreadCount += 1;
+          document.title = `(${unreadCount}) Anonim Oda`;
+          if (notifEnabled && "Notification" in window && Notification.permission === "granted") {
+            try {
+              new Notification("Anonim Oda", { body: "Yeni mesaj geldi." });
+            } catch {}
+          }
+        }
+      }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        unreadCount = 0;
+        document.title = "Anonim Oda";
+      }
+    });
+
+    notifBtn.addEventListener("click", async () => {
+      if (!("Notification" in window)) {
+        addSystemMessage("Bu cihaz tarayıcı bildirimini desteklemiyor.");
+        return;
+      }
+      if (Notification.permission === "granted") {
+        notifEnabled = !notifEnabled;
+        notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      notifEnabled = perm === "granted";
+      notifBtn.textContent = notifEnabled ? "Zil: Açık" : "Zil: Kapalı";
+    });
+
+    // Bulut bağlantısı (varsa Firestore, yoksa yerel sekme senkronu)
+    let db = null;
+    let appId = "default-app-id";
+    let cloudReady = false;
+
+    async function initCloud() {
+      try {
+        if (typeof __firebase_config === "undefined" || !__firebase_config) return;
+        const cfg = JSON.parse(__firebase_config);
+        appId = typeof __app_id !== "undefined" && __app_id ? __app_id : "default-app-id";
+        const app = initializeApp(cfg);
+        const auth = getAuth(app);
+        if (typeof __initial_auth_token !== "undefined" && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+        db = getFirestore(app);
+        cloudReady = true;
+      } catch {
+        cloudReady = false;
+      }
+    }
+
+    initCloud();
+
+    joinScreen.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearError();
+
+      if (updateBanUI()) return;
+
+      const code = roomCodeInput.value.trim().toUpperCase();
+      const nick = nickInput.value.trim().toUpperCase();
+
+      if (code !== REQUIRED_CODE) {
+        const attempts = Number(localStorage.getItem(ATTEMPT_KEY) || 0) + 1;
+        localStorage.setItem(ATTEMPT_KEY, String(attempts));
+        if (attempts >= MAX_ATTEMPTS) {
+          localStorage.setItem(BAN_KEY, String(Date.now() + BAN_MS));
+          updateBanUI();
+        } else {
+          showError(`Hatalı oda kodu. Kalan hak: ${MAX_ATTEMPTS - attempts}`);
+        }
+        return;
+      }
+
+      if (!ALLOWED_NICKS.has(nick)) {
+        showError("GEÇERSİZ KULLANICI ADI");
+        return;
+      }
+
+      localStorage.removeItem(ATTEMPT_KEY);
+      currentRoom = code;
+      currentNick = nick;
+
+      joinScreen.classList.add("hidden");
+      chatScreen.classList.remove("hidden");
+      chatHeaderControls.classList.remove("hidden");
+      messagesBox.innerHTML = "";
+      seenIds.clear();
+
+      if (cloudReady && db) {
+        statusText.textContent = "Canlı oda";
+        addSystemMessage("Odaya bağlandın.");
+        const colRef = collection(db, "artifacts", appId, "public", "data", `room_${currentRoom}_messages`);
+        unsubscribeSnapshot = onSnapshot(
+          colRef,
+          (snap) => {
+            snap.docChanges().forEach((change) => {
+              if (change.type === "added") {
+                const data = change.doc.data() || {};
+                const isMine = data.senderNick === currentNick;
+                addChatMessage(change.doc.id, String(data.text || ""), isMine);
+              }
+            });
+          },
+          () => {
+            addSystemMessage("Bağlantı kesildi.");
+          }
+        );
+      } else {
+        statusText.textContent = "Yerel oda";
+        addSystemMessage("Odaya bağlandın.");
+        if ("BroadcastChannel" in window) {
+          channel = new BroadcastChannel(`anka_room_${currentRoom}`);
+          channel.onmessage = (ev) => {
+            const msg = ev.data || {};
+            if (msg.senderNick !== currentNick) {
+              addChatMessage(msg.id, String(msg.text || ""), false);
+            }
+          };
+        }
+      }
+
+      msgInput.focus();
+    });
+
+    sendForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = msgInput.value.trim();
+      if (!text) return;
+      msgInput.value = "";
+
+      const localId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      if (cloudReady && db) {
+        try {
+          const colRef = collection(db, "artifacts", appId, "public", "data", `room_${currentRoom}_messages`);
+          await addDoc(colRef, {
+            text,
+            senderNick: currentNick,
+            createdAt: serverTimestamp()
+          });
+        } catch {
+          addSystemMessage("Mesaj gönderilemedi.");
+        }
+      } else {
+        addChatMessage(localId, text, true);
+        if (channel) {
+          channel.postMessage({ id: localId, text, senderNick: currentNick });
+        }
+      }
+    });
+
+    leaveBtn.addEventListener("click", () => {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+      if (channel) {
+        channel.close();
+        channel = null;
+      }
+      currentRoom = "";
+      currentNick = "";
+      roomCodeInput.value = "";
+      nickInput.value = "";
+      chatScreen.classList.add("hidden");
+      chatHeaderControls.classList.add("hidden");
+      joinScreen.classList.remove("hidden");
+      statusText.textContent = "Giriş bekleniyor";
+      clearError();
+      updateBanUI();
+    });
+
+    updateBanUI();
+  </script>
+</body>
+</html>
